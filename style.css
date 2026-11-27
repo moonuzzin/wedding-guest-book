@@ -114,8 +114,9 @@ input:focus, textarea:focus { outline: 3px solid #7cc6ff; outline-offset: 0; }
 .cnt { margin-left: auto; font: 12px Galmuri11, sans-serif; background: #fff; border: 2px solid var(--ink); padding: 0 6px; }
 .inv { display: grid; grid-template-columns: repeat(5, 1fr); gap: 4px; padding: 6px; background: #c9b98f; border: 2px solid #6b5a3a; }
 .inv > * { aspect-ratio: 1; background: var(--slot); box-shadow: inset 2px 2px 0 #b5a57d, inset -1px -1px 0 #fff8e4; overflow: hidden; position: relative; }
-.inv img { width: 100%; height: 100%; object-fit: cover; display: block; animation: pop .35s cubic-bezier(.3,1.6,.6,1); }
-.inv .up img { opacity: .45; }
+.inv img, .inv video { width: 100%; height: 100%; object-fit: cover; display: block; animation: pop .35s cubic-bezier(.3,1.6,.6,1); }
+.inv .up img, .inv .up video { opacity: .45; }
+.inv .vid::before { content: "▶"; position: absolute; right: 3px; bottom: 2px; z-index: 1; color: #fff; font-size: 11px; text-shadow: 0 0 2px #000, 0 0 2px #000; }
 .inv .bad::after { content: '!'; position: absolute; inset: 0; display: grid; place-items: center; color: #fff; background: rgba(200,40,40,.55); font-size: 18px; }
 @keyframes pop { from { scale: .4 } }
 .hint { margin: 0; font-size: 11px; opacity: .65; }

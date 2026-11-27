@@ -53,11 +53,19 @@
   });
   Game.ready.then(() => { Game.setName(nick); Game.say(store.get('myMsg')); }); // 다시 들어와도 내 한마디 유지
 
-  async function post(body) {
-    if (DEMO) { await new Promise(r => setTimeout(r, 500)); return; }
+  const sleep = ms => new Promise(r => setTimeout(r, ms));
+  async function send(body) { // 서버에 한 번 보내기
+    if (DEMO) { await sleep(400); return { ok: true, done: true }; }
     const r = await fetch(C.api, { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body: JSON.stringify(body) });
     const j = await r.json();
     if (!j.ok) throw new Error(j.error || 'upload failed');
+    return j;
+  }
+  // 사람이 몰려 서버가 잠깐 바쁠 때를 대비해 알아서 다시 시도 (1.5초, 6초 뒤)
+  async function post(body, tries = 3) {
+    for (let i = 1; ; i++) {
+      try { return await send(body); } catch (e) { if (i >= tries) throw e; await sleep(1500 * i * i); }
+    }
   }
 
   // ── 방명록 ──
@@ -88,7 +96,7 @@
     const e = { t: new Date().toISOString(), name: nick || '익명의 하객', msg };
     btn.disabled = true;
     try {
-      await post({ type: 'guestbook', name: e.name, msg });
+      await send({ type: 'guestbook', name: e.name, msg }); // 방명록은 중복 방지 위해 자동 재시도 X
       if (DEMO) store.set('gb', JSON.stringify([e, ...JSON.parse(store.get('gb') || '[]')].slice(0, 100)));
       list.prepend(entry(e, true)); f.msg.value = '';
       toast('방명록을 남겼습니다. ', ['맵에서 내 캐릭터를 확인해보세요!']);
@@ -122,24 +130,58 @@
     } catch { return raw(); } // HEIC 등 디코딩 못하면 원본 그대로
   }
 
+  // ── 영상: 8MB 조각으로 나눠 차례로 전송, 끊기면 받은 데까지 확인하고 이어서 ──
+  const CHUNK = 8 * 1024 * 1024;          // 드라이브 규칙상 256KB의 배수여야 함
+  const MAX_VIDEO = 500 * 1024 * 1024;    // 영상 한 개 최대 500MB (약 4~5분 분량)
+  const isVideo = f => f.type.startsWith('video/') || /\.(mp4|mov|m4v|3gp|webm)$/i.test(f.name);
+  async function uploadVideo(file, progress) {
+    if (DEMO) { for (let p = 0; p < 1; p += 0.2) { progress(p); await sleep(300); } return; }
+    const total = file.size;
+    const { session } = await post({ type: 'start', uploader: nick, filename: file.name, mime: file.type || 'video/mp4', size: total });
+    let start = 0, fails = 0;
+    while (start < total) {
+      progress(start / total);
+      try {
+        const data = await toBase64(file.slice(start, start + CHUNK));
+        const j = await send({ type: 'chunk', session, start, total, data });
+        if (j.done) return;
+        start = j.next; fails = 0;
+      } catch (e) {
+        if (++fails > 5) throw e;
+        await sleep(2000 * fails);
+        try { const j = await send({ type: 'status', session, total }); if (j.done) return; start = j.next; } catch {}
+      }
+    }
+  }
+
   async function upload(items) {
     busy = true; failed = []; $('#retry').hidden = true;
-    let done = 0, ok = 0;
+    let done = 0, ok = 0, lock = null;
+    try { lock = await navigator.wakeLock?.request('screen'); } catch {} // 올리는 동안 화면 안 꺼지게
+    if (items.some(it => it.vid)) toast('영상은 시간이 조금 걸려요. ', ['다 올라갈 때까지 화면을 켜 두세요']);
     exp.hidden = false;
-    const bar = () => { exp.querySelector('i').style.width = `calc(${done / items.length * 100}% - 2px)`; $('#expText').textContent = `${done} / ${items.length}`; };
+    const bar = (frac = 0) => {
+      exp.querySelector('i').style.width = `calc(${(done + frac) / items.length * 100}% - 2px)`;
+      $('#expText').textContent = `${done} / ${items.length}` + (frac ? ` · 영상 ${Math.round(frac * 100)}%` : '');
+    };
     bar();
     for (const it of items) {
-      it.slot.className = 'up';
+      it.slot.classList.remove('bad'); it.slot.classList.add('up');
       try {
-        const p = await prepare(it.file);
-        await post({ type: 'photo', uploader: nick, filename: p.name, mime: p.mime, data: p.data });
-        it.slot.className = ''; ok++; sent++; cnt.textContent = sent; store.set('sent', sent);
-      } catch { it.slot.className = 'bad'; failed.push(it); }
+        if (it.vid) {
+          if (it.file.size > MAX_VIDEO) { toast('영상이 너무 커요 ', ['(최대 500MB)']); throw new Error('too big'); }
+          await uploadVideo(it.file, bar);
+        } else {
+          const p = await prepare(it.file);
+          await post({ type: 'photo', uploader: nick, filename: p.name, mime: p.mime, data: p.data });
+        }
+        it.slot.classList.remove('up'); ok++; sent++; cnt.textContent = sent; store.set('sent', sent);
+      } catch { it.slot.classList.remove('up'); it.slot.classList.add('bad'); failed.push(it); }
       done++; bar();
     }
-    busy = false;
-    if (ok) toast('사진 ', [`${ok}장`], '을 획득했습니다 ', ['(+' + ok + ')']);
-    if (failed.length) { $('#retry').hidden = false; toast('', [`${failed.length}장`], ' 업로드 실패. 아래 버튼으로 다시 올려주세요'); }
+    busy = false; lock?.release().catch(() => {});
+    if (ok) toast('사진·영상 ', [`${ok}개`], '를 획득했습니다 ', ['(+' + ok + ')']);
+    if (failed.length) { $('#retry').hidden = false; toast('', [`${failed.length}개`], ' 업로드 실패. 아래 버튼으로 다시 올려주세요'); }
     setTimeout(() => { if (!busy) exp.hidden = true; }, 2500);
   }
 
@@ -147,9 +189,12 @@
     const files = [...e.target.files]; e.target.value = '';
     if (!files.length || busy) return;
     const items = files.map(file => {
-      const slot = document.createElement('div'), img = document.createElement('img');
-      img.src = URL.createObjectURL(file); img.alt = ''; slot.append(img); inv.prepend(slot); inv.querySelector('.e:last-child')?.remove();
-      return { file, slot };
+      const vid = isVideo(file), slot = document.createElement('div'), url = URL.createObjectURL(file);
+      const el = document.createElement(vid ? 'video' : 'img');
+      if (vid) { el.src = url + '#t=0.1'; el.muted = true; el.playsInline = true; el.preload = 'metadata'; slot.classList.add('vid'); }
+      else { el.src = url; el.alt = ''; }
+      slot.append(el); inv.prepend(slot); inv.querySelector('.e:last-child')?.remove();
+      return { file, slot, vid };
     });
     upload(items);
   });
